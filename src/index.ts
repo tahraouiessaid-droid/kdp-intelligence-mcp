@@ -6,7 +6,7 @@ interface Env {
 
 const UPSTREAMS = [
   { id: "kdptop", url: "https://kdptop.com/api/mcp", keyName: "KDPTOP_API_KEY" },
-  { id: "trends", url: "https://www.trendsmcp.ai/mcp", keyName: "TRENDSMCP_API_KEY" },
+  { id: "trends", url: "https://api.trendsmcp.ai/mcp", keyName: "TRENDSMCP_API_KEY" },
 ];
 
 const sessionCache = new Map<string, string>();
@@ -54,7 +54,10 @@ async function parseMcpResponse(res: Response): Promise<any> {
   }
 }
 
-async function initUpstream(up: { id: string; url: string; keyName: string }, env: Env): Promise<string | undefined> {
+async function initUpstream(
+  up: { id: string; url: string; keyName: string },
+  env: Env
+): Promise<string | undefined> {
   const cached = sessionCache.get(up.id);
   if (cached) return cached;
 
@@ -78,7 +81,7 @@ async function initUpstream(up: { id: string; url: string; keyName: string }, en
         clientInfo: { name: "kdp-gateway", version: "1.0.0" },
       },
     }),
-    signal: timeoutSignal(4000),
+    signal: timeoutSignal(4500),
   });
 
   if (!initRes.ok) {
@@ -103,34 +106,41 @@ async function initUpstream(up: { id: string; url: string; keyName: string }, en
   return sid || undefined;
 }
 
-async function fetchUpstreamTools(up: { id: string; url: string; keyName: string }, env: Env): Promise<any[]> {
-  try {
-    await initUpstream(up, env);
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-      "Accept": "application/json, text/event-stream",
-    };
-    const sid = sessionCache.get(up.id);
-    if (sid) headers["mcp-session-id"] = sid;
-    const apiKey = env[up.keyName];
-    if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
+async function fetchUpstreamTools(
+  up: { id: string; url: string; keyName: string },
+  env: Env
+): Promise<any[]> {
+  await initUpstream(up, env);
 
-    const res = await fetch(up.url, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
-      signal: timeoutSignal(4000),
-    });
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    "Accept": "application/json, text/event-stream",
+  };
+  const sid = sessionCache.get(up.id);
+  if (sid) headers["mcp-session-id"] = sid;
+  const apiKey = env[up.keyName];
+  if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
 
-    const data = await parseMcpResponse(res);
-    const tools = data?.result?.tools || [];
-    return tools.map((t: any) => ({
-      ...t,
-      name: `${up.id}__${String(t.name).replace(/[^a-zA-Z0-9_-]/g, "_")}`.slice(0, 64),
-    }));
-  } catch {
-    return [];
+  const res = await fetch(up.url, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+    signal: timeoutSignal(4500),
+  });
+
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status} at tools/list`);
   }
+
+  const data = await parseMcpResponse(res);
+  if (data?.error) {
+    throw new Error(data.error.message || JSON.stringify(data.error));
+  }
+  const tools = data?.result?.tools || [];
+  return tools.map((t: any) => ({
+    ...t,
+    name: `${up.id}__${String(t.name).replace(/[^a-zA-Z0-9_-]/g, "_")}`.slice(0, 64),
+  }));
 }
 
 async function callUpstreamTool(upId: string, toolName: string, args: any, env: Env): Promise<any> {
@@ -157,8 +167,12 @@ async function callUpstreamTool(upId: string, toolName: string, args: any, env: 
       method: "tools/call",
       params: { name: toolName, arguments: args || {} },
     }),
-    signal: timeoutSignal(10000),
+    signal: timeoutSignal(12000),
   });
+
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status} at tools/call`);
+  }
 
   const data = await parseMcpResponse(res);
   if (data.error) throw new Error(data.error.message || JSON.stringify(data.error));
@@ -175,7 +189,7 @@ async function handleJsonRpc(msg: any, env: Env): Promise<any | null> {
       result: {
         protocolVersion: params?.protocolVersion || "2025-03-26",
         capabilities: { tools: {} },
-        serverInfo: { name: "kdp-intelligence-gateway", version: "1.0.0" },
+        serverInfo: { name: "kdp-intelligence-gateway", version: "1.1.0" },
       },
     };
   }
@@ -228,9 +242,18 @@ async function handleJsonRpc(msg: any, env: Env): Promise<any | null> {
       for (const up of UPSTREAMS) {
         try {
           const tools = await fetchUpstreamTools(up, env);
-          report[up.id] = { ok: tools.length > 0, toolsCount: tools.length };
+          report[up.id] = {
+            ok: tools.length > 0,
+            toolsCount: tools.length,
+            url: up.url,
+          };
         } catch (e: any) {
-          report[up.id] = { ok: false, error: e?.message || String(e) };
+          report[up.id] = {
+            ok: false,
+            toolsCount: 0,
+            url: up.url,
+            error: e?.message || String(e),
+          };
         }
       }
       return {
