@@ -175,7 +175,8 @@ async function callUpstreamTool(upId: string, toolName: string, args: any, env: 
   });
 
   if (!res.ok) {
-    throw new Error(`HTTP ${res.status} at tools/call`);
+    const body = (await res.text()).slice(0, 300);
+    throw new Error(`HTTP ${res.status} at tools/call: ${body}`);
   }
 
   const data = await parseMcpResponse(res);
@@ -272,8 +273,17 @@ async function handleJsonRpc(msg: any, env: Env): Promise<any | null> {
     const upId = name.slice(0, sep);
     const originalName = name.slice(sep + 2);
 
-    const result = await callUpstreamTool(upId, originalName, args, env);
-    return { jsonrpc: "2.0", id, result };
+    try {
+      const result = await callUpstreamTool(upId, originalName, args, env);
+      return { jsonrpc: "2.0", id, result };
+    } catch (e: any) {
+      sessionCache.delete(upId);
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: { content: [{ type: "text", text: `${upId}: ${e?.message || String(e)}` }], isError: true },
+      };
+    }
   }
 
   return {
