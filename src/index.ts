@@ -64,6 +64,7 @@ async function initUpstream(
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     "Accept": "application/json, text/event-stream",
+    "User-Agent": "kdp-gateway/1.0",
   };
   const apiKey = env[up.keyName];
   if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
@@ -85,7 +86,8 @@ async function initUpstream(
   });
 
   if (!initRes.ok) {
-    throw new Error(`HTTP ${initRes.status} at initialize`);
+    const body = (await initRes.text()).slice(0, 300);
+    throw new Error(`HTTP ${initRes.status} at initialize: ${body}`);
   }
 
   const sid = initRes.headers.get("mcp-session-id");
@@ -115,6 +117,7 @@ async function fetchUpstreamTools(
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     "Accept": "application/json, text/event-stream",
+    "User-Agent": "kdp-gateway/1.0",
   };
   const sid = sessionCache.get(up.id);
   if (sid) headers["mcp-session-id"] = sid;
@@ -152,6 +155,7 @@ async function callUpstreamTool(upId: string, toolName: string, args: any, env: 
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     "Accept": "application/json, text/event-stream",
+    "User-Agent": "kdp-gateway/1.0",
   };
   const sid = sessionCache.get(up.id);
   if (sid) headers["mcp-session-id"] = sid;
