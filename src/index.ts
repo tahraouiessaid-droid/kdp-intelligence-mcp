@@ -14,9 +14,19 @@ const sessionCache = new Map<string, string>();
 function corsHeaders(): Record<string, string> {
   return {
     "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+    "Access-Control-Allow-Methods": "POST, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, Accept, Mcp-Session-Id, Authorization",
+    "Access-Control-Expose-Headers": "Mcp-Session-Id",
   };
+}
+
+function timeoutSignal(ms: number): AbortSignal {
+  if (typeof AbortSignal !== "undefined" && typeof (AbortSignal as any).timeout === "function") {
+    return (AbortSignal as any).timeout(ms);
+  }
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), ms);
+  return controller.signal;
 }
 
 async function parseMcpResponse(res: Response): Promise<any> {
@@ -68,6 +78,7 @@ async function initUpstream(up: { id: string; url: string; keyName: string }, en
         clientInfo: { name: "kdp-gateway", version: "1.0.0" },
       },
     }),
+    signal: timeoutSignal(4000),
   });
 
   if (!initRes.ok) {
@@ -86,6 +97,7 @@ async function initUpstream(up: { id: string; url: string; keyName: string }, en
     method: "POST",
     headers,
     body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+    signal: timeoutSignal(2000),
   }).catch(() => {});
 
   return sid || undefined;
@@ -107,6 +119,7 @@ async function fetchUpstreamTools(up: { id: string; url: string; keyName: string
       method: "POST",
       headers,
       body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+      signal: timeoutSignal(4000),
     });
 
     const data = await parseMcpResponse(res);
@@ -144,6 +157,7 @@ async function callUpstreamTool(upId: string, toolName: string, args: any, env: 
       method: "tools/call",
       params: { name: toolName, arguments: args || {} },
     }),
+    signal: timeoutSignal(10000),
   });
 
   const data = await parseMcpResponse(res);
@@ -166,12 +180,24 @@ async function handleJsonRpc(msg: any, env: Env): Promise<any | null> {
     };
   }
 
-  if (method === "notifications/initialized" || method?.startsWith("notifications/")) {
+  if (method === "notifications/initialized" || (typeof method === "string" && method.startsWith("notifications/"))) {
     return null;
   }
 
   if (method === "ping") {
     return { jsonrpc: "2.0", id, result: {} };
+  }
+
+  if (method === "resources/list") {
+    return { jsonrpc: "2.0", id, result: { resources: [] } };
+  }
+
+  if (method === "resources/templates/list") {
+    return { jsonrpc: "2.0", id, result: { resourceTemplates: [] } };
+  }
+
+  if (method === "prompts/list") {
+    return { jsonrpc: "2.0", id, result: { prompts: [] } };
   }
 
   if (method === "tools/list") {
@@ -183,9 +209,11 @@ async function handleJsonRpc(msg: any, env: Env): Promise<any | null> {
       },
     ];
 
-    for (const up of UPSTREAMS) {
-      const tools = await fetchUpstreamTools(up, env);
-      allTools.push(...tools);
+    const results = await Promise.allSettled(UPSTREAMS.map((up) => fetchUpstreamTools(up, env)));
+    for (const r of results) {
+      if (r.status === "fulfilled" && Array.isArray(r.value)) {
+        allTools.push(...r.value);
+      }
     }
 
     return { jsonrpc: "2.0", id, result: { tools: allTools } };
@@ -196,11 +224,11 @@ async function handleJsonRpc(msg: any, env: Env): Promise<any | null> {
     const args = params?.arguments || {};
 
     if (name === "gateway__diagnostics") {
-      const report: any = {};
+      const report: Record<string, any> = {};
       for (const up of UPSTREAMS) {
         try {
           const tools = await fetchUpstreamTools(up, env);
-          report[up.id] = { ok: true, toolsCount: tools.length };
+          report[up.id] = { ok: tools.length > 0, toolsCount: tools.length };
         } catch (e: any) {
           report[up.id] = { ok: false, error: e?.message || String(e) };
         }
@@ -234,15 +262,11 @@ export default {
       return new Response(null, { status: 204, headers: corsHeaders() });
     }
 
-    if (request.method === "GET") {
-      return new Response("KDP Intelligence MCP Gateway is running. Use POST /mcp", {
-        status: 200,
-        headers: { ...corsHeaders(), "Content-Type": "text/plain" },
+    if (request.method === "GET" || request.method === "DELETE" || request.method === "HEAD") {
+      return new Response("Method Not Allowed", {
+        status: 405,
+        headers: { ...corsHeaders(), "Allow": "POST, OPTIONS", "Content-Type": "text/plain" },
       });
-    }
-
-    if (request.method === "DELETE") {
-      return new Response(null, { status: 204, headers: corsHeaders() });
     }
 
     if (request.method !== "POST") {
@@ -250,9 +274,10 @@ export default {
     }
 
     try {
-      const body = await request.json();
+      const body: any = await request.json();
+
       if (Array.isArray(body)) {
-        const responses = [];
+        const responses: any[] = [];
         for (const item of body) {
           const r = await handleJsonRpc(item, env);
           if (r) responses.push(r);
